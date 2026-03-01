@@ -1,0 +1,15 @@
+{
+  "name": "canvas-lms",
+  "version": "1.0.0",
+  "description": "Read-only Canvas LMS API wrapper for OpenClaw agents — courses, assignments, grades, announcements, submissions, and more.",
+  "author": "kleinpanic",
+  "license": "MIT",
+  "homepage": "https://github.com/kleinpanic/canvas-lms",
+  "openclaw": {
+    "emoji": "🎓",
+    "requires": {
+      "bins": ["curl", "jq", "python3"],
+      "env": ["CANVAS_TOKEN", "CANVAS_BASE_URL"]
+    }
+  }
+}

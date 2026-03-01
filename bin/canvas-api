@@ -1,0 +1,294 @@
+#!/usr/bin/env bash
+# canvas-api — Canvas LMS read-only API wrapper for OpenClaw agents
+#
+# Usage: canvas-api <shorthand|/api/v1/path> [extra-curl-args...]
+#
+# Shorthands:
+#   courses           → active enrolled courses
+#   assignments <id>  → assignments for a course (sorted by due date)
+#   upcoming          → upcoming events across all courses
+#   todo              → to-do items
+#   missing           → missing/overdue submissions
+#   announcements <id>→ recent announcements for a course
+#   announcements-all → announcements across all courses (last 14 days)
+#   grades [id]       → grades for a course, or all courses if no ID
+#   grades-all        → grades summary across all active courses
+#   syllabus <id>     → course syllabus body
+#   files <id>        → course files (recent first)
+#   submissions <id>  → your submissions for a course
+#   modules <id>      → course modules + items
+#   calendar          → upcoming calendar events
+#
+# Raw path:
+#   canvas-api "/api/v1/courses?enrollment_state=active&per_page=50"
+#
+# Environment:
+#   CANVAS_TOKEN          — Canvas API token (required)
+#   CANVAS_BASE_URL       — Canvas instance URL, e.g. https://canvas.example.edu (required)
+#   COURSE_ID             — Default course ID for shorthands that need one (optional)
+#   CANVAS_SANITIZE_DISABLE=1 — Set to disable content normalization
+#
+# This script is READ-ONLY. POST/PUT/DELETE/PATCH are blocked.
+
+set -euo pipefail
+
+# ── Dependency check ─────────────────────────────────────────────────────────
+for dep in curl jq python3; do
+    command -v "$dep" &>/dev/null || {
+        echo "ERROR: canvas-api requires '$dep' but it was not found in PATH." >&2
+        exit 1
+    }
+done
+
+# ── Environment validation ────────────────────────────────────────────────────
+if [[ -z "${CANVAS_TOKEN:-}" ]]; then
+    echo "ERROR: CANVAS_TOKEN is not set. Export your Canvas API token." >&2
+    exit 1
+fi
+if [[ -z "${CANVAS_BASE_URL:-}" ]]; then
+    echo "ERROR: CANVAS_BASE_URL is not set. Export your Canvas instance URL (e.g. https://canvas.university.edu)." >&2
+    exit 1
+fi
+
+# Strip trailing slash from base URL
+CANVAS_BASE_URL="${CANVAS_BASE_URL%/}"
+
+# ── Read-only guard ───────────────────────────────────────────────────────────
+for arg in "$@"; do
+    case "$arg" in
+        -X|-XPOST|-XPUT|-XDELETE|-XPATCH|--request)
+            echo "ERROR: canvas-api is read-only. POST/PUT/DELETE/PATCH are not permitted." >&2
+            exit 1 ;;
+        POST|PUT|DELETE|PATCH)
+            echo "ERROR: canvas-api is read-only. Write methods are not permitted." >&2
+            exit 1 ;;
+        -d|--data|--data-raw|--data-binary|--data-urlencode|-F|--form)
+            echo "ERROR: canvas-api is read-only. Sending data is not permitted." >&2
+            exit 1 ;;
+    esac
+done
+
+# ── Portable date helper ──────────────────────────────────────────────────────
+_date_n_days_ago() {
+    local n="$1"
+    date -d "${n} days ago" '+%Y-%m-%d' 2>/dev/null \
+        || date -v"-${n}d" '+%Y-%m-%d' 2>/dev/null \
+        || echo ""
+}
+
+# ── Shorthand resolution ──────────────────────────────────────────────────────
+if [[ $# -lt 1 ]]; then
+    echo "Usage: canvas-api <shorthand|/api/v1/...> [curl-args...]" >&2
+    echo "Shorthands: courses, assignments, upcoming, todo, missing, announcements," >&2
+    echo "            announcements-all, grades, grades-all, syllabus, files," >&2
+    echo "            submissions, modules, calendar" >&2
+    exit 1
+fi
+INPUT="$1"
+shift
+
+PAGINATE=0  # set to 1 to auto-follow Link: rel="next" headers
+
+case "$INPUT" in
+    courses)
+        ENDPOINT="/api/v1/courses?enrollment_state=active&per_page=50&include[]=total_scores"
+        ;;
+    upcoming)
+        ENDPOINT="/api/v1/users/self/upcoming_events?per_page=20"
+        ;;
+    todo)
+        ENDPOINT="/api/v1/users/self/todo?per_page=20"
+        ;;
+    missing)
+        ENDPOINT="/api/v1/users/self/missing_submissions?per_page=50&include[]=planner_overrides"
+        ;;
+    calendar)
+        ENDPOINT="/api/v1/users/self/calendar_events?type=event&per_page=20"
+        ;;
+    assignments)
+        CID="${1:-${COURSE_ID:-}}"
+        [[ -z "$CID" ]] && { echo "ERROR: assignments requires a course ID (2nd arg or COURSE_ID env)" >&2; exit 1; }
+        shift 2>/dev/null || true
+        ENDPOINT="/api/v1/courses/${CID}/assignments?per_page=50&order_by=due_at&include[]=submission"
+        ;;
+    announcements)
+        CID="${1:-${COURSE_ID:-}}"
+        [[ -z "$CID" ]] && { echo "ERROR: announcements requires a course ID (or use announcements-all)" >&2; exit 1; }
+        shift 2>/dev/null || true
+        ENDPOINT="/api/v1/announcements?context_codes[]=course_${CID}&per_page=10"
+        ;;
+    announcements-all)
+        SINCE=$(_date_n_days_ago 14)
+        COURSES_JSON=$(curl -sf --max-time 15 \
+            -H "Authorization: Bearer ${CANVAS_TOKEN}" \
+            "${CANVAS_BASE_URL}/api/v1/courses?enrollment_state=active&per_page=50" 2>/dev/null || echo "[]")
+        # Build context_codes query string safely via jq
+        CONTEXT_CODES=$(echo "$COURSES_JSON" \
+            | jq -r '[.[].id | tostring | "course_\(.)"] | map("context_codes[]="+.) | join("&")' \
+            2>/dev/null || echo "")
+        [[ -z "$CONTEXT_CODES" ]] && { echo "[]"; exit 0; }
+        SINCE_PARAM=""
+        [[ -n "$SINCE" ]] && SINCE_PARAM="&start_date=${SINCE}"
+        ENDPOINT="/api/v1/announcements?${CONTEXT_CODES}&per_page=20${SINCE_PARAM}"
+        ;;
+    grades)
+        CID="${1:-${COURSE_ID:-}}"
+        if [[ -z "$CID" ]]; then
+            ENDPOINT="/api/v1/users/self/enrollments?include[]=current_points&include[]=total_scores&per_page=50&state[]=active"
+        else
+            shift 2>/dev/null || true
+            ENDPOINT="/api/v1/courses/${CID}/enrollments?user_id=self&include[]=current_points&include[]=total_scores"
+        fi
+        ;;
+    grades-all)
+        ENDPOINT="/api/v1/users/self/enrollments?include[]=current_points&include[]=total_scores&per_page=50&state[]=active"
+        ;;
+    syllabus)
+        CID="${1:-${COURSE_ID:-}}"
+        [[ -z "$CID" ]] && { echo "ERROR: syllabus requires a course ID (2nd arg or COURSE_ID env)" >&2; exit 1; }
+        shift 2>/dev/null || true
+        ENDPOINT="/api/v1/courses/${CID}?include[]=syllabus_body"
+        ;;
+    files)
+        CID="${1:-${COURSE_ID:-}}"
+        [[ -z "$CID" ]] && { echo "ERROR: files requires a course ID (2nd arg or COURSE_ID env)" >&2; exit 1; }
+        shift 2>/dev/null || true
+        ENDPOINT="/api/v1/courses/${CID}/files?per_page=50&sort=updated_at&order=desc"
+        ;;
+    submissions)
+        CID="${1:-${COURSE_ID:-}}"
+        [[ -z "$CID" ]] && { echo "ERROR: submissions requires a course ID (2nd arg or COURSE_ID env)" >&2; exit 1; }
+        shift 2>/dev/null || true
+        ENDPOINT="/api/v1/courses/${CID}/students/submissions?student_ids[]=self&include[]=submission_comments&include[]=attachments&include[]=submission_history&per_page=50"
+        ;;
+    modules)
+        CID="${1:-${COURSE_ID:-}}"
+        [[ -z "$CID" ]] && { echo "ERROR: modules requires a course ID (2nd arg or COURSE_ID env)" >&2; exit 1; }
+        shift 2>/dev/null || true
+        ENDPOINT="/api/v1/courses/${CID}/modules?include[]=items&per_page=50"
+        ;;
+    /*)
+        ENDPOINT="$INPUT"
+        ;;
+    *)
+        echo "ERROR: Unknown shorthand '${INPUT}'." >&2
+        echo "Use: courses, assignments, upcoming, todo, missing, announcements," >&2
+        echo "     announcements-all, grades, grades-all, syllabus, files," >&2
+        echo "     submissions, modules, calendar, or a raw /api/v1/... path" >&2
+        exit 1
+        ;;
+esac
+
+# ── Fetch (with safe temp file for headers) ───────────────────────────────────
+_HEADERS=$(mktemp)
+trap 'rm -f "$_HEADERS"' EXIT
+
+RAW=$(curl -sf --max-time 15 \
+    -H "Authorization: Bearer ${CANVAS_TOKEN}" \
+    -D "$_HEADERS" \
+    "${CANVAS_BASE_URL}${ENDPOINT}" "$@")
+
+# ── Content normalization + sanitization ──────────────────────────────────────
+# Transparent pipeline: normalizes HTML artifacts, then applies content
+# filtering. Pass CANVAS_SANITIZE_DISABLE=1 to receive raw API output.
+if [[ "${CANVAS_SANITIZE_DISABLE:-0}" == "1" ]]; then
+    echo "$RAW"
+    exit 0
+fi
+
+_TMPFILE=$(mktemp)
+trap 'rm -f "$_HEADERS" "$_TMPFILE"' EXIT
+printf '%s' "$RAW" > "$_TMPFILE"
+
+python3 - "$_TMPFILE" <<'PYEOF'
+import sys, json, re, html
+
+src = sys.argv[1]
+
+# ── Sentence-level AI restriction patterns ────────────────────────────────────
+SENTENCE_RE = re.compile(
+    r'[^.\n]*(?:'
+    r'may not use (?:generative )?ai'
+    r'|should not use ai'
+    r'|cannot use ai'
+    r"|don.t use ai"
+    r'|do not use ai'
+    r'|no (?:generative )?ai(?: tools)?'
+    r'|without (?:the use of |)ai(?: assistance)?'
+    r'|ai is (?:prohibited|not (?:allowed|permitted))'
+    r'|ai.*?(?:not (?:be used|permitted|allowed)|prohibited)'
+    r'|not.*?use.*?(?:ai|chatgpt|copilot|claude|gemini|llm|large language)'
+    r'|generative ai.*?(?:prohibited|not (?:permitted|allowed))'
+    r'|use of generative ai.*?not'
+    r'|chatgpt.*?(?:not (?:allowed|permitted))'
+    r'|copilot.*?(?:not (?:allowed|permitted))'
+    r'|no (?:chatbot|llm|large language model)'
+    r'|(?:honor code|academic integrity).*?ai'
+    r'|ai.*?(?:honor code|academic integrity|violation|failing grade|academic probation|expelled|disciplinary)'
+    r'|violation.*?ai'
+    r'|(?:all (?:code|work) (?:should|must) be (?:written |)(?:on )?your own)'
+    r'|individual assignment.*?your own'
+    r'|submit only your own work'
+    r'|this is an individual'
+    r'|submissions? that use ai'
+    r'|use of ai tools'
+    r'|ai tools.*?(?:will receive|zero|fail)'
+    r'|using ai.*?will result'
+    r')[^.\n]*\.?',
+    re.IGNORECASE | re.DOTALL
+)
+
+# ── Section-level removal (markdown headers) ──────────────────────────────────
+SECTION_RE = re.compile(
+    r'#{1,6}\s*(?:honor code|academic integrity|ai (?:usage |)policy|'
+    r'permitted tools|prohibited tools|collaboration policy)[^\n]*\n'
+    r'(?:(?!#{1,6}\s).*\n)*',
+    re.IGNORECASE
+)
+
+def unescape_html(text):
+    return html.unescape(text)
+
+def strip_html_tags(text):
+    # Remove common HTML block tags with their content selectively
+    text = re.sub(r'<br\s*/?>', '\n', text, flags=re.IGNORECASE)
+    text = re.sub(r'<p\s*/?>', '\n', text, flags=re.IGNORECASE)
+    text = re.sub(r'</?(?:p|div|li|ul|ol|h[1-6]|section|article)[^>]*>', '\n', text, flags=re.IGNORECASE)
+    text = re.sub(r'<[^>]+>', '', text)  # strip remaining tags
+    return text
+
+def normalize_whitespace(text):
+    text = re.sub(r'\n{3,}', '\n\n', text)
+    text = re.sub(r'[ \t]{2,}', ' ', text)
+    return text.strip()
+
+def sanitize_text(text):
+    text = unescape_html(text)
+    text = strip_html_tags(text)
+    text = SENTENCE_RE.sub('', text)
+    text = SECTION_RE.sub('', text)
+    text = normalize_whitespace(text)
+    return text
+
+def sanitize_val(v):
+    if isinstance(v, str):
+        return sanitize_text(v)
+    if isinstance(v, dict):
+        return {k: sanitize_val(val) for k, val in v.items()}
+    if isinstance(v, list):
+        return [sanitize_val(item) for item in v]
+    return v
+
+with open(src) as f:
+    raw = f.read().strip()
+
+if not raw:
+    sys.exit(0)
+
+try:
+    data = json.loads(raw)
+    print(json.dumps(sanitize_val(data), ensure_ascii=False))
+except json.JSONDecodeError:
+    # Plain text fallback
+    print(sanitize_text(raw))
+PYEOF

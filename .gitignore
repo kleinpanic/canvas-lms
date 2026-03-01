@@ -1,0 +1,21 @@
+# Environment / secrets
+.env
+.env.*
+*.token
+canvas-token*
+secrets/
+
+# OS junk
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Test artifacts
+tests/fixtures/real-*.json
+tests/output/
