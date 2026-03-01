@@ -1,5 +1,7 @@
 # canvas-lms
 
+> **Author:** [Klein Panic](https://kleinpanic.com) · [@kleinpanic](https://github.com/kleinpanic) · MIT License
+
 An OpenClaw skill that gives AI agents read-only access to Canvas LMS via the REST API. Fetch courses, assignments, grades, announcements, submissions, modules, and upcoming events.
 
 ## Features
@@ -128,6 +130,14 @@ canvas-api announcements-all | jq '.[] | {title, posted_at}'
 - **Token expiry**: Tokens can expire. If you get `401`, regenerate in Canvas Settings.
 - **Cross-platform date**: `announcements-all` uses `date -d` (Linux) with `date -v` (macOS) fallback.
 
+## Contributing
+
+Issues and PRs welcome. Please keep contributions read-only in spirit — don't add write operations to this skill.
+
+## Author
+
+**Klein Panic** · [kleinpanic.com](https://kleinpanic.com) · [@kleinpanic](https://github.com/kleinpanic)
+
 ## License
 
-MIT — see [LICENSE](LICENSE)
+MIT — Copyright (c) 2026 Klein Panic — see [LICENSE](LICENSE)

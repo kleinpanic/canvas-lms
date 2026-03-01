@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # canvas-api — Canvas LMS read-only API wrapper for OpenClaw agents
+# Author: Klein Panic (kleinpanic) <https://kleinpanic.com>
+# License: MIT — https://github.com/kleinpanic/canvas-lms/blob/main/LICENSE
+# Source:  https://github.com/kleinpanic/canvas-lms
 #
 # Usage: canvas-api <shorthand|/api/v1/path> [extra-curl-args...]
 #

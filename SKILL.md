@@ -1,6 +1,10 @@
 ---
 name: canvas-lms
+version: 1.0.0
 description: Read-only Canvas LMS API wrapper for OpenClaw agents. Fetch courses, assignments, grades, announcements, submissions, modules, and upcoming events via the Canvas REST API.
+author: Klein Panic <kleinpanic>
+homepage: https://github.com/kleinpanic/canvas-lms
+license: MIT
 ---
 
 # Canvas LMS Skill

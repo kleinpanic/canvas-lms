@@ -2,14 +2,42 @@
   "name": "canvas-lms",
   "version": "1.0.0",
   "description": "Read-only Canvas LMS API wrapper for OpenClaw agents — courses, assignments, grades, announcements, submissions, and more.",
-  "author": "kleinpanic",
+  "author": {
+    "name": "Klein Panic",
+    "username": "kleinpanic",
+    "url": "https://kleinpanic.com",
+    "github": "https://github.com/kleinpanic"
+  },
   "license": "MIT",
   "homepage": "https://github.com/kleinpanic/canvas-lms",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kleinpanic/canvas-lms.git"
+  },
+  "keywords": [
+    "canvas",
+    "canvas-lms",
+    "lms",
+    "education",
+    "assignments",
+    "grades",
+    "courses",
+    "announcements",
+    "api"
+  ],
   "openclaw": {
     "emoji": "🎓",
     "requires": {
       "bins": ["curl", "jq", "python3"],
       "env": ["CANVAS_TOKEN", "CANVAS_BASE_URL"]
-    }
+    },
+    "install": [
+      {
+        "id": "chmod",
+        "kind": "shell",
+        "run": "chmod +x bin/canvas-api",
+        "label": "Make canvas-api executable"
+      }
+    ]
   }
 }
