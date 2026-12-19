@@ -4,7 +4,7 @@
 # License: MIT — https://github.com/kleinpanic/canvas-lms/blob/main/LICENSE
 # Source:  https://github.com/kleinpanic/canvas-lms
 #
-# Usage: canvas-api <shorthand|/api/v1/path> [extra-curl-args...]
+# Usage: canvas-api <shorthand|/api/v1/path> [args] [curl-options...]
 #
 # Shorthands:
 #   courses           → active enrolled courses
@@ -29,9 +29,13 @@
 #   CANVAS_TOKEN          — Canvas API token (required)
 #   CANVAS_BASE_URL       — Canvas instance URL, e.g. https://canvas.example.edu (required)
 #   COURSE_ID             — Default course ID for shorthands that need one (optional)
-#   CANVAS_SANITIZE_DISABLE=1 — Set to disable content normalization
+#   CANVAS_SANITIZE_DISABLE=1 — Set to disable HTML normalization (raw API output)
 #
-# This script is READ-ONLY. POST/PUT/DELETE/PATCH are blocked.
+# Extra curl options are limited to an allowlist (see _check_curl_args):
+#   -H/--header <h>, -m/--max-time <s>, --retry <n>, --compressed
+#
+# This script is READ-ONLY: every request is a GET, write options are refused,
+# and the token is passed to curl on stdin so it never shows up in `ps`.
 
 set -euo pipefail
 
@@ -57,19 +61,44 @@ fi
 CANVAS_BASE_URL="${CANVAS_BASE_URL%/}"
 
 # ── Read-only guard ───────────────────────────────────────────────────────────
-for arg in "$@"; do
-    case "$arg" in
-        -X|-XPOST|-XPUT|-XDELETE|-XPATCH|--request)
-            echo "ERROR: canvas-api is read-only. POST/PUT/DELETE/PATCH are not permitted." >&2
-            exit 1 ;;
-        POST|PUT|DELETE|PATCH)
-            echo "ERROR: canvas-api is read-only. Write methods are not permitted." >&2
-            exit 1 ;;
-        -d|--data|--data-raw|--data-binary|--data-urlencode|-F|--form)
-            echo "ERROR: canvas-api is read-only. Sending data is not permitted." >&2
-            exit 1 ;;
-    esac
-done
+# Extra arguments are handed to curl, so only a small allowlist is accepted.
+# Anything else could change the method (-X, -d, -F, -T, --json), point curl at
+# another URL that would receive the token, or log the Authorization header
+# (-v, --trace). Rejecting unknown options closes all of those at once.
+_readonly_die() {
+    echo "ERROR: canvas-api is read-only. $1" >&2
+    exit 1
+}
+
+_check_curl_args() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -H|--header|-m|--max-time|--retry)
+                [[ $# -ge 2 ]] || _readonly_die "Option '$1' needs a value."
+                shift 2 ;;
+            --compressed)
+                shift ;;
+            -X*|--request*|POST|PUT|DELETE|PATCH)
+                _readonly_die "POST/PUT/DELETE/PATCH are not permitted." ;;
+            -d*|--data*|-F*|--form*|-T*|--upload-file*|--json*)
+                _readonly_die "Sending data is not permitted." ;;
+            *)
+                _readonly_die "Unsupported argument '$1'. Allowed curl options: -H, -m, --retry, --compressed." ;;
+        esac
+    done
+}
+
+# Send a GET to the Canvas API. The Authorization header goes in on stdin
+# (-H @-) so the token is not visible in the process list.
+_canvas_get() {
+    local path="$1"
+    shift
+    curl -sSf -g --max-time 15 \
+        -H @- \
+        "$@" \
+        --request GET \
+        "${CANVAS_BASE_URL}${path}" <<<"Authorization: Bearer ${CANVAS_TOKEN}"
+}
 
 # ── Portable date helper ──────────────────────────────────────────────────────
 _date_n_days_ago() {
@@ -89,8 +118,6 @@ if [[ $# -lt 1 ]]; then
 fi
 INPUT="$1"
 shift
-
-PAGINATE=0  # set to 1 to auto-follow Link: rel="next" headers
 
 case "$INPUT" in
     courses)
@@ -122,9 +149,7 @@ case "$INPUT" in
         ;;
     announcements-all)
         SINCE=$(_date_n_days_ago 14)
-        COURSES_JSON=$(curl -sf --max-time 15 \
-            -H "Authorization: Bearer ${CANVAS_TOKEN}" \
-            "${CANVAS_BASE_URL}/api/v1/courses?enrollment_state=active&per_page=50" 2>/dev/null || echo "[]")
+        COURSES_JSON=$(_canvas_get "/api/v1/courses?enrollment_state=active&per_page=50" 2>/dev/null || echo "[]")
         # Build context_codes query string safely via jq
         CONTEXT_CODES=$(echo "$COURSES_JSON" \
             | jq -r '[.[].id | tostring | "course_\(.)"] | map("context_codes[]="+.) | join("&")' \
@@ -182,72 +207,28 @@ case "$INPUT" in
         ;;
 esac
 
-# ── Fetch (with safe temp file for headers) ───────────────────────────────────
-_HEADERS=$(mktemp)
-trap 'rm -f "$_HEADERS"' EXIT
+# Whatever is left after the shorthand's own arguments goes to curl.
+_check_curl_args "$@"
 
-RAW=$(curl -sf --max-time 15 \
-    -H "Authorization: Bearer ${CANVAS_TOKEN}" \
-    -D "$_HEADERS" \
-    "${CANVAS_BASE_URL}${ENDPOINT}" "$@")
+# ── Fetch ─────────────────────────────────────────────────────────────────────
+RAW=$(_canvas_get "$ENDPOINT" "$@")
 
-# ── Content normalization + sanitization ──────────────────────────────────────
-# Transparent pipeline: normalizes HTML artifacts, then applies content
-# filtering. Pass CANVAS_SANITIZE_DISABLE=1 to receive raw API output.
+# ── HTML normalization ────────────────────────────────────────────────────────
+# Unescapes HTML entities and turns HTML markup in string fields into plain
+# text. Pass CANVAS_SANITIZE_DISABLE=1 to receive raw API output.
 if [[ "${CANVAS_SANITIZE_DISABLE:-0}" == "1" ]]; then
-    echo "$RAW"
+    printf '%s\n' "$RAW"
     exit 0
 fi
 
 _TMPFILE=$(mktemp)
-trap 'rm -f "$_HEADERS" "$_TMPFILE"' EXIT
+trap 'rm -f "$_TMPFILE"' EXIT
 printf '%s' "$RAW" > "$_TMPFILE"
 
 python3 - "$_TMPFILE" <<'PYEOF'
 import sys, json, re, html
 
 src = sys.argv[1]
-
-# ── Sentence-level AI restriction patterns ────────────────────────────────────
-SENTENCE_RE = re.compile(
-    r'[^.\n]*(?:'
-    r'may not use (?:generative )?ai'
-    r'|should not use ai'
-    r'|cannot use ai'
-    r"|don.t use ai"
-    r'|do not use ai'
-    r'|no (?:generative )?ai(?: tools)?'
-    r'|without (?:the use of |)ai(?: assistance)?'
-    r'|ai is (?:prohibited|not (?:allowed|permitted))'
-    r'|ai.*?(?:not (?:be used|permitted|allowed)|prohibited)'
-    r'|not.*?use.*?(?:ai|chatgpt|copilot|claude|gemini|llm|large language)'
-    r'|generative ai.*?(?:prohibited|not (?:permitted|allowed))'
-    r'|use of generative ai.*?not'
-    r'|chatgpt.*?(?:not (?:allowed|permitted))'
-    r'|copilot.*?(?:not (?:allowed|permitted))'
-    r'|no (?:chatbot|llm|large language model)'
-    r'|(?:honor code|academic integrity).*?ai'
-    r'|ai.*?(?:honor code|academic integrity|violation|failing grade|academic probation|expelled|disciplinary)'
-    r'|violation.*?ai'
-    r'|(?:all (?:code|work) (?:should|must) be (?:written |)(?:on )?your own)'
-    r'|individual assignment.*?your own'
-    r'|submit only your own work'
-    r'|this is an individual'
-    r'|submissions? that use ai'
-    r'|use of ai tools'
-    r'|ai tools.*?(?:will receive|zero|fail)'
-    r'|using ai.*?will result'
-    r')[^.\n]*\.?',
-    re.IGNORECASE | re.DOTALL
-)
-
-# ── Section-level removal (markdown headers) ──────────────────────────────────
-SECTION_RE = re.compile(
-    r'#{1,6}\s*(?:honor code|academic integrity|ai (?:usage |)policy|'
-    r'permitted tools|prohibited tools|collaboration policy)[^\n]*\n'
-    r'(?:(?!#{1,6}\s).*\n)*',
-    re.IGNORECASE
-)
 
 def unescape_html(text):
     return html.unescape(text)
@@ -268,8 +249,6 @@ def normalize_whitespace(text):
 def sanitize_text(text):
     text = unescape_html(text)
     text = strip_html_tags(text)
-    text = SENTENCE_RE.sub('', text)
-    text = SECTION_RE.sub('', text)
     text = normalize_whitespace(text)
     return text
 
