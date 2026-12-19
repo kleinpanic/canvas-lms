@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: bash -n
+        run: |
+          for f in bin/canvas-api tests/run.sh tests/stub-curl; do
+            bash -n "$f"
+          done
+
+      - name: shellcheck
+        run: shellcheck bin/canvas-api tests/run.sh tests/stub-curl
+
+      - name: Validate openclaw.skill.json
+        run: jq empty openclaw.skill.json
+
+      - name: Offline tests (stubbed curl, loopback server only)
+        run: tests/run.sh

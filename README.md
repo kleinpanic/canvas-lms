@@ -1,24 +1,28 @@
 # canvas-lms
 
+[![CI](https://github.com/kleinpanic/canvas-lms/actions/workflows/ci.yml/badge.svg)](https://github.com/kleinpanic/canvas-lms/actions/workflows/ci.yml)
+
 > **Author:** [Klein Panic](https://kleinpanic.com) · [@kleinpanic](https://github.com/kleinpanic) · MIT License
 
 An OpenClaw skill that gives AI agents read-only access to Canvas LMS via the REST API. Fetch courses, assignments, grades, announcements, submissions, modules, and upcoming events.
 
 ## Features
 
-- **Read-only by design** — write operations (POST/PUT/DELETE/PATCH) are blocked at the script level
-- **JSON output** — all responses are clean JSON, ready for `jq` piping
+- **Read-only by design** — every request is sent as `GET`; write options (`-X`, `-d`, `-F`, `-T`, `--json`, …) are refused before curl runs
+- **Token stays out of `ps`** — the `Authorization` header is handed to curl on stdin, never on the command line, and options that would log it (`-v`, `--trace`) are refused
+- **JSON output** — JSON responses come back as JSON, ready for `jq` piping
 - **Portable** — works on Linux and macOS
 - **Zero config bloat** — two env vars and you're done
-- **Content normalization** — HTML entities and tags are stripped from text fields so AI agents receive clean, readable content
+- **HTML normalization** — HTML entities and tags in string fields are turned into plain text so AI agents get readable content (`CANVAS_SANITIZE_DISABLE=1` turns it off)
 
 ## Requirements
 
 | Dependency | Purpose |
 |---|---|
-| `curl` | HTTP requests |
+| `bash` | The script itself |
+| `curl` | HTTP requests (7.55 or newer, for `-H @-`) |
 | `jq` | JSON filtering (used in `announcements-all`) |
-| `python3` | Response normalization |
+| `python3` | HTML normalization |
 
 ## Setup
 
@@ -83,8 +87,24 @@ canvas-api submissions <course_id>
 canvas-api modules <course_id>
 canvas-api calendar
 
-# Raw API path (anything not matching a shorthand)
+# Raw API path (must start with /)
 canvas-api "/api/v1/courses?enrollment_state=active&per_page=100"
+```
+
+### Extra curl options
+
+Anything after the shorthand (and its course ID) goes to curl, but only these options are accepted; everything else is refused:
+
+| Option | Use |
+|---|---|
+| `-H` / `--header <header>` | Extra request header |
+| `-m` / `--max-time <seconds>` | Override the 15 s timeout |
+| `--retry <n>` | Retry transient failures |
+| `--compressed` | Ask for a compressed response |
+
+```bash
+canvas-api missing --retry 3
+canvas-api "/api/v1/users/self/todo" -m 30
 ```
 
 ## COURSE_ID shortcut
@@ -125,10 +145,21 @@ canvas-api announcements-all | jq '.[] | {title, posted_at}'
 
 ## Notes
 
-- **Pagination**: Canvas defaults to 10 results per page. Shorthands request up to 50-100. For very large courses, use raw paths with `?per_page=100`.
-- **Rate limits**: Canvas enforces rate limits (usually ~3000 req/hr). The script doesn't retry automatically — add retry logic in your agent if needed.
+- **Pagination**: Canvas defaults to 10 results per page. Shorthands request 10–50 and only return the first page. For larger sets, use raw paths with `?per_page=100`.
+- **Errors**: HTTP errors exit non-zero with curl's message on stderr (e.g. `curl: (22) The requested URL returned error: 401`).
+- **Rate limits**: Canvas throttles heavy API use. The script doesn't retry by default — pass `--retry N` or add retry logic in your agent.
 - **Token expiry**: Tokens can expire. If you get `401`, regenerate in Canvas Settings.
 - **Cross-platform date**: `announcements-all` uses `date -d` (Linux) with `date -v` (macOS) fallback.
+
+## Development
+
+```bash
+shellcheck bin/canvas-api tests/run.sh tests/stub-curl
+jq empty openclaw.skill.json
+tests/run.sh
+```
+
+`tests/run.sh` never contacts Canvas: it swaps in `tests/stub-curl` to check the URLs, the GET method, that the token travels on stdin and that write options are refused, then runs real curl once against a throwaway server on `127.0.0.1`. CI runs the same checks on every push and pull request.
 
 ## Contributing
 

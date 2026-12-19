@@ -40,8 +40,11 @@ $CANVAS_API files <course_id>
 $CANVAS_API submissions <course_id>
 $CANVAS_API modules <course_id>
 
-# Raw API path
+# Raw API path (must start with /)
 $CANVAS_API "/api/v1/courses?enrollment_state=active&per_page=50"
+
+# Allowed extra curl options: -H/--header, -m/--max-time, --retry, --compressed
+$CANVAS_API missing --retry 3
 ```
 
 ## Shorthands Reference
@@ -75,7 +78,7 @@ $CANVAS_API syllabus          # uses COURSE_ID=12345
 
 ## Output
 
-All responses are JSON. Pipe to `jq` for filtering:
+JSON responses are printed as JSON, with HTML entities and tags in string fields turned into plain text (set `CANVAS_SANITIZE_DISABLE=1` for the raw body). Pipe to `jq` for filtering:
 
 ```bash
 # Get just course names and IDs
@@ -99,10 +102,12 @@ $CANVAS_API announcements-all | jq '.[] | {title, posted_at, message: .message[:
 The script exits non-zero on:
 - Missing `CANVAS_TOKEN` or `CANVAS_BASE_URL`
 - Missing dependencies (`curl`, `jq`, `python3`)
-- Attempt to use write methods (POST/PUT/DELETE/PATCH)
-- Unknown shorthand
+- Attempt to use write methods or send data (`-X`, `-d`, `-F`, `-T`, `--json`, …)
+- Any extra argument that isn't an allowed curl option
+- Unknown shorthand, or a course-ID shorthand with no ID
+- An HTTP error (curl prints e.g. `curl: (22) The requested URL returned error: 401` on stderr)
 
-Canvas paginates responses (default `per_page=50`). For endpoints with many records, use raw paths with `per_page=100` or walk the `Link: rel="next"` header manually.
+Canvas paginates responses (10 per page by default; the shorthands ask for 10–50 and return only the first page). For endpoints with many records, use raw paths with `per_page=100`.
 
 Common HTTP status codes:
 - `401` — invalid/expired token; regenerate in Canvas → Settings → Access Tokens
@@ -113,6 +118,6 @@ Common HTTP status codes:
 
 ## Notes
 
-- **Read-only by design.** The script blocks all write operations. Agents must never submit assignments, upload files, or post to Canvas on the user's behalf.
-- Pagination: most shorthands request up to 50 results. Use raw paths with `per_page=100` for larger result sets.
+- **Read-only by design.** Every request is a `GET` and write options are refused. Agents must never submit assignments, upload files, or post to Canvas on the user's behalf.
+- Pagination: shorthands return only the first page (up to 50 results). Use raw paths with `per_page=100` for larger result sets.
 - The `courses` shorthand only returns active enrollments. To see all courses: `$CANVAS_API "/api/v1/courses?per_page=100"`

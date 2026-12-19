@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Fake curl for offline tests: records its arguments and stdin, then prints
+# the fixture named by $STUB_RESPONSE. It never touches the network.
+set -euo pipefail
+{
+    printf 'ARGS:'
+    printf ' [%s]' "$@"
+    printf '\n'
+    printf 'STDIN: %s\n' "$(cat)"
+} >>"$STUB_LOG"
+cat "${STUB_RESPONSE:-/dev/null}"
